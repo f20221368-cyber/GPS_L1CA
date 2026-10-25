@@ -135,6 +135,12 @@ fclose(fid);
 disp(['   Tracking is over (elapsed time ', ...
                                     datestr(now - startTime, 13), ')'])                      
 
+%% Save tracking results for SNN feature extraction ========================
+if isfield(settings, 'saveTracking') && settings.saveTracking
+    save(settings.trackingFile, 'trkResults', 'settings', '-v7');
+    disp(['   Tracking results saved to ', settings.trackingFile]);
+end
+
 %% Calculate navigation solutions =========================================
 disp('   Calculating navigation solutions...');
 

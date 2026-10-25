@@ -143,3 +143,14 @@ settings.CNo.accTime=0.001;
 % Accumulation interval for computing VSM C/No (in ms)
 settings.CNo.VSMinterval = 40;
 settings.IONO.iflag=1;
+
+%% SNN spoofing detection / rejection settings ============================
+% Save tracking results (I/Q E,P,L, discriminators, carrier/code freq, C/No)
+% after tracking so features can be extracted for the SNN (Python side).
+settings.saveTracking        = 1;                  % 0 - Off; 1 - On
+settings.trackingFile        = 'trkResults.mat';
+% Reject (exclude) channels flagged as spoofed by the SNN. Flags come from
+% a .mat file holding 'spoofFlag' [numberOfChannels x msToProcess],
+% 1 = spoofed at that millisecond. Rejection only, no correction.
+settings.spoofReject.enable  = 0;                  % 0 - Off; 1 - On
+settings.spoofReject.file    = 'spoofFlags.mat';

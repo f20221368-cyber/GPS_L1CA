@@ -144,6 +144,14 @@ satElev  = inf(1, settings.numberOfChannels);
 % time.  
 readyChnList = activeChnList;
 
+% Load SNN spoofing flags if rejection is enabled (variable: spoofFlag)
+spoofRejectOn = isfield(settings, 'spoofReject') && settings.spoofReject.enable;
+if spoofRejectOn
+    tmp = load(settings.spoofReject.file, 'spoofFlag');
+    spoofFlag = tmp.spoofFlag;
+    clear tmp
+end
+
 % Set local time to inf for first calculation of receiver position. After
 % first fix, localTime will be updated by measurement sample step.
 localTime = inf;
@@ -160,6 +168,51 @@ for currMeasNr = 1:measNrSum
     % Exclude satellites, that are belove elevation mask 
     activeChnList = intersect(find(satElev >= settings.elevationMask), ...
                               readyChnList);
+
+    %% SNN spoofing rejection (exclude flagged channels, no correction) ===
+    % Applied after the first fix (localTime is inf until then). A channel
+    % flagged at the millisecond containing this measurement is dropped from
+    % the solution. If fewer than 4 channels remain, no fix is computed for
+    % this epoch (NaN) but processing continues with the next epoch.
+    if spoofRejectOn && ~isinf(localTime)
+        measSampleNow = sampleStart + measSampleStep*(currMeasNr-1);
+        keep = true(size(activeChnList));
+        for k = 1:numel(activeChnList)
+            ch    = activeChnList(k);
+            msIdx = find(trackResults(ch).absoluteSample >= measSampleNow, 1, 'first');
+            if ~isempty(msIdx) && msIdx <= size(spoofFlag, 2) && spoofFlag(ch, msIdx) ~= 0
+                keep(k) = false;
+            end
+        end
+        if any(~keep)
+            fprintf('   Epoch %d: rejected PRN(s) %s as spoofed\n', currMeasNr, ...
+                num2str([trackResults(activeChnList(~keep)).PRN]));
+        end
+        activeChnList = activeChnList(keep);
+
+        if numel(activeChnList) < 4
+            disp(['   Measurement No. ', num2str(currMeasNr), ...
+                  ': fewer than 4 non-spoofed satellites, no fix.']);
+            navSolutions.X(currMeasNr)         = NaN;
+            navSolutions.Y(currMeasNr)         = NaN;
+            navSolutions.Z(currMeasNr)         = NaN;
+            navSolutions.dt(currMeasNr)        = NaN;
+            navSolutions.DOP(:, currMeasNr)    = zeros(5, 1);
+            navSolutions.latitude(currMeasNr)  = NaN;
+            navSolutions.longitude(currMeasNr) = NaN;
+            navSolutions.height(currMeasNr)    = NaN;
+            navSolutions.E(currMeasNr)         = NaN;
+            navSolutions.N(currMeasNr)         = NaN;
+            navSolutions.U(currMeasNr)         = NaN;
+            navSolutions.el(:, currMeasNr)     = NaN(settings.numberOfChannels, 1);
+            navSolutions.az(:, currMeasNr)     = NaN(settings.numberOfChannels, 1);
+            navSolutions.rawP(:, currMeasNr)   = NaN(settings.numberOfChannels, 1);
+            navSolutions.transmitTime(:, currMeasNr) = NaN(settings.numberOfChannels, 1);
+            navSolutions.satClkCorr(:, currMeasNr)   = NaN(settings.numberOfChannels, 1);
+            localTime = localTime + measSampleStep/settings.samplingFreq;
+            continue
+        end
+    end
 
     % Save list of satellites used for position calculation
     navSolutions.PRN(activeChnList, currMeasNr) = ...
