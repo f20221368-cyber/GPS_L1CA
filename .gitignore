@@ -6,3 +6,6 @@ slprj/
 *.slxc
 codegen/
 *.log
+
+__pycache__/
+*.pyc
