@@ -41,7 +41,7 @@ function settings = initSettings()
 %% Processing settings ====================================================
 % Number of milliseconds to be processed used 36000 + any transients (see
 % below - in Nav parameters) to ensure nav subframes are provided
-settings.msToProcess        = 37000;        %[ms]
+settings.msToProcess        = 3000;        %[ms]
 
 % Number of channels to be used for signal processing
 settings.numberOfChannels   = 4;
@@ -55,7 +55,7 @@ settings.skipNumberOfBytes     = 2e6;
 %% Raw signal file name and other parameter ===============================
 % This is a "default" name of the data file (signal record) to be used in
 % the post-processing mode
-settings.fileName       = "E:\Nithin\GPS_L1_4FS_0IF_0dB_test1.bin";
+settings.fileName       = "D:\Spoodifn texbat files\cleanStatic.bin";
 % settings.fileName           = 'C:\Users\Arya\Downloads\bt_driver\capture_17_04_24_1.dat';
 % Data type used to store one sample
 settings.dataType           = 'int16';
@@ -67,7 +67,7 @@ settings.fileType           = 2;
 
 % Intermediate, sampling and code frequencies
 settings.IF                 = 0e3;     % [Hz]
-settings.samplingFreq       =4e6;        % [Hz]
+settings.samplingFreq       =25e6;        % [Hz]
 settings.codeFreqBasis      = 1.023e6;     % [Hz]
 
 % Define number of chips in a code period
@@ -142,4 +142,16 @@ settings.startOffset        = 68.802;       %[ms] Initial sign. travel time
 settings.CNo.accTime=0.001;
 % Accumulation interval for computing VSM C/No (in ms)
 settings.CNo.VSMinterval = 40;
+
+%% CAF (Cross Ambiguity Function) settings ===============================
+% CAF = correlation power on a code-delay x Doppler grid centred on the
+% tracking point. Input for the SNN spoofing detector (SpoofSpike).
+settings.CAF.enable      = 1;       % 0 - Off; 1 - compute CAFs during tracking
+settings.CAF.PRNList     = 23;      % PRNs to compute CAFs for ([] = all tracked)
+settings.CAF.codeSpan    = 3;       % [chips] grid covers +-codeSpan
+settings.CAF.codeStep    = 0.1;     % [chips]
+settings.CAF.dopplerSpan = 3000;    % [Hz]    grid covers +-dopplerSpan
+settings.CAF.dopplerStep = 100;     % [Hz]
+settings.CAF.nonCohMs    = 10;      % [ms] 1-ms correlations summed per CAF
+settings.CAF.saveFile    = 'cafResults.mat';
 settings.IONO.iflag=1;

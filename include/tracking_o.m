@@ -82,6 +82,12 @@ trackResults.CNo.VSMValue = ...
 trackResults.CNo.VSMIndex = ...
     zeros(1,floor(settings.msToProcess/settings.CNo.VSMinterval));
 
+% CAFs (only filled when settings.CAF.enable == 1)
+trackResults.CAF      = [];   % nTau x nFreq x nCAF (single)
+trackResults.CAFIndex = [];   % loopCnt of the last ms in each CAF
+trackResults.CAFtau   = [];   % code-delay axis [chips]
+trackResults.CAFfreq  = [];   % Doppler axis [Hz]
+
 %--- Copy initial settings for all channels -------------------------------
 trackResults = repmat(trackResults, 1, settings.numberOfChannels);
 
@@ -183,6 +189,22 @@ for channelNr = 1:settings.numberOfChannels
 
         %C/No computation
         vsmCnt  = 0;CNo = 0;
+
+        %CAF computation (only for the PRNs selected in settings.CAF.PRNList)
+        doCAF = settings.CAF.enable && (isempty(settings.CAF.PRNList) || ...
+                any(settings.CAF.PRNList == channel(channelNr).PRN));
+        if doCAF
+            cafCfg   = cafSetup(channel(channelNr).PRN, settings);
+            nCAF     = floor(codePeriods / cafCfg.nonCohMs);
+            trackResults(channelNr).CAF      = ...
+                zeros(cafCfg.nTau, cafCfg.nFreq, nCAF, 'single');
+            trackResults(channelNr).CAFIndex = zeros(1, nCAF);
+            trackResults(channelNr).CAFtau   = cafCfg.tauOff.';
+            trackResults(channelNr).CAFfreq  = cafCfg.fOff;
+            cafAcc   = zeros(cafCfg.nTau, cafCfg.nFreq);  % running sum
+            cafMsCnt = 0;   % ms summed into cafAcc so far
+            cafCnt   = 0;   % CAFs stored so far
+        end
 
         %=== Process the number of specified code periods =================
         for loopCnt =  1:codePeriods
@@ -312,6 +334,22 @@ for channelNr = 1:settings.numberOfChannels
             Q_P = sum(promptCode .* qBasebandSignal);
             I_L = sum(lateCode   .* iBasebandSignal);
             Q_L = sum(lateCode   .* qBasebandSignal);
+
+            %% CAF: correlate on the code-delay x Doppler grid ---------------
+            % Uses this ms's prompt tcode and carrsig, so the grid is centred
+            % on the current tracking point. 1-ms powers are summed
+            % (non-coherently) over nonCohMs ms to form one CAF.
+            if doCAF
+                cafAcc   = cafAcc + cafCorrelate(rawSignal, carrsig, tcode, cafCfg);
+                cafMsCnt = cafMsCnt + 1;
+                if cafMsCnt == cafCfg.nonCohMs
+                    cafCnt = cafCnt + 1;
+                    trackResults(channelNr).CAF(:,:,cafCnt)  = single(cafAcc);
+                    trackResults(channelNr).CAFIndex(cafCnt) = loopCnt;
+                    cafAcc(:) = 0;
+                    cafMsCnt  = 0;
+                end
+            end
 
             %% Find PLL error and update carrier NCO ----------------------------------
 

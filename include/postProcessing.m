@@ -132,6 +132,17 @@ disp (['   Tracking started at ', datestr(startTime)]);
 [trkResults, ~] = tracking_o(fid, channel, settings);
 % Close the data file
 fclose(fid);
+
+%% Save CAFs for the SNN spoofing detector ================================
+if settings.CAF.enable
+    hasCAF     = ~cellfun('isempty', {trkResults.CAF});
+    keepFields = {'PRN', 'CAF', 'CAFIndex', 'CAFtau', 'CAFfreq', 'absoluteSample'};
+    cafResults = rmfield(trkResults(hasCAF), ...
+                         setdiff(fieldnames(trkResults), keepFields));
+    save(settings.CAF.saveFile, 'cafResults', 'settings', '-v7.3');
+    fprintf('   CAFs saved to %s (%d channel(s))\n', ...
+            settings.CAF.saveFile, nnz(hasCAF));
+end
 disp(['   Tracking is over (elapsed time ', ...
                                     datestr(now - startTime, 13), ')'])                      
 
