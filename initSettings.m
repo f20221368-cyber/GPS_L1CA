@@ -153,5 +153,11 @@ settings.CAF.codeStep    = 0.1;     % [chips]
 settings.CAF.dopplerSpan = 3000;    % [Hz]    grid covers +-dopplerSpan
 settings.CAF.dopplerStep = 100;     % [Hz]
 settings.CAF.nonCohMs    = 10;      % [ms] 1-ms correlations summed per CAF
-settings.CAF.saveFile    = 'cafResults.mat';
+settings.CAF.decimation  = 5;       % 1 - Off (full rate); D - sum every D samples
+                                    % before the CAF correlation (D times faster).
+                                    % Use the SAME value for training and testing!
+settings.CAF.useSingle   = 1;       % 0 - double precision; 1 - single precision
+                                    % for the CAF arrays (faster, less memory;
+                                    % tracking and navigation stay in double)
+settings.CAF.saveFile    = 'cafResults_dec5_single.mat';
 settings.IONO.iflag=1;

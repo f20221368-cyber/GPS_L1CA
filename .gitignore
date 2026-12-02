@@ -6,4 +6,4 @@ slprj/
 *.slxc
 codegen/
 *.log
-cafResults.mat
+cafResults*.mat
