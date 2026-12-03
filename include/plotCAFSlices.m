@@ -8,14 +8,17 @@ function plotCAFSlices(cafCh, js, mode)
 %   Inputs:
 %       cafCh       - CAF data of ONE channel, e.g. cafResults(1) or
 %                     trkResults(ch)
-%       js          - CAF numbers to use (3rd index of cafCh.CAF).
-%                     Optional. Default ([]): first, middle and last CAF in
-%                     'lines' mode, ALL CAFs in 'map' mode
-%       mode        - 'lines' (default): one 3D figure, each chosen CAF's
-%                     slices drawn as lines, time as the depth axis
+%       js          - CAF numbers for the 3D window (3rd index of
+%                     cafCh.CAF). Optional. Default ([]): ALL CAFs.
+%                     The map ALWAYS uses all CAFs (js does not apply)
+%       mode        - 'lines' (default): one 3D figure with time as the
+%                     depth axis. With js given, each chosen CAF's slices
+%                     are drawn as separate lines; with js empty, ALL CAFs
+%                     are drawn as one 3D surface (at most 2000 time
+%                     points are drawn, to keep the plot responsive)
 %                     'map'  : one figure with two images (time x code
-%                     delay, time x Doppler), colour = power in dB. Best
-%                     for seeing a second peak appear and move over time
+%                     delay, time x Doppler) of ALL CAFs, colour = power
+%                     in dB. Best for seeing a second peak appear and move
 %                     'both' : both figures (two windows)
 %
 %   Time axis = tracking time in seconds at the END of each CAF
@@ -23,9 +26,11 @@ function plotCAFSlices(cafCh, js, mode)
 %
 %   Examples:
 %       load cafResults.mat
+%       plotCAFSlices(cafResults(1))                    % all CAFs, 3D surface
 %       plotCAFSlices(cafResults(1), [1 3000 6000])     % 3 CAFs as lines
 %       plotCAFSlices(cafResults(1), [], 'map')         % all CAFs as images
-%       plotCAFSlices(cafResults(1), 1:2:6000, 'both')  % every 2nd CAF, both
+%       plotCAFSlices(cafResults(1), 1:2000:39500, 'both') % 20 CAFs as lines
+%                                                          % + map of all CAFs
 
 if nargin < 2
     js = [];
@@ -52,19 +57,15 @@ end
 [~, iFreq0] = min(abs(cafCh.CAFfreq));
 
 if ismember(mode, {'lines', 'both'})
-    jsLines = js;
-    if isempty(jsLines)
-        jsLines = unique([1 round(nCAF/2) nCAF]);
+    if isempty(js)
+        plotSurfaces(cafCh, 1:nCAF, iTau0, iFreq0);   % all CAFs as a surface
+    else
+        plotLines(cafCh, js, iTau0, iFreq0);          % chosen CAFs as lines
     end
-    plotLines(cafCh, jsLines, iTau0, iFreq0);
 end
 
 if ismember(mode, {'map', 'both'})
-    jsMap = js;
-    if isempty(jsMap)
-        jsMap = 1:nCAF;
-    end
-    plotMaps(cafCh, jsMap, iTau0, iFreq0);
+    plotMaps(cafCh, 1:nCAF, iTau0, iFreq0);     % map: always all CAFs
 end
 end
 
@@ -102,6 +103,48 @@ for k = 1:nJ
 end
 hold off;  grid on;  view(-35, 30);
 xlim([cafCh.CAFfreq(1) cafCh.CAFfreq(end)]);
+xlabel('Doppler offset (Hz)');  ylabel('Time (s)');  zlabel('Power');
+title('Doppler slices (code offset = 0)');
+end
+
+%==========================================================================
+function plotSurfaces(cafCh, js, iTau0, iFreq0)
+%plotSurfaces draws the slices of many CAFs as 3D surfaces ("waterfall"):
+%offset on x, time on y, power on z. To keep the plot responsive, at most
+%maxPoints time points are drawn (every step-th CAF).
+
+maxPoints = 2000;
+step      = max(1, ceil(numel(js) / maxPoints));
+js        = js(1:step:end);
+tSec      = cafCh.CAFIndex(js) / 1000;      % tracking time of each CAF [s]
+
+% Slices of the drawn CAFs: one ROW per CAF (surf wants rows = y = time)
+codeSurf = double(reshape(cafCh.CAF(:, iFreq0, js), [], numel(js))).';   % nJ x nTau
+dopSurf  = double(reshape(cafCh.CAF(iTau0, :, js),  [], numel(js))).';   % nJ x nFreq
+
+figure('Name', sprintf('CAF slices over time: PRN %d', cafCh.PRN));
+tl = tiledlayout(1, 2);
+if step > 1
+    stepTxt = sprintf(',  every %d-th CAF drawn', step);
+else
+    stepTxt = '';
+end
+title(tl, sprintf('PRN %d,  %d CAFs between %.2f s and %.2f s%s', ...
+                  cafCh.PRN, numel(js), tSec(1), tSec(end), stepTxt));
+
+% Code-delay slices (Doppler offset = 0)
+nexttile;
+surf(cafCh.CAFtau, tSec, codeSurf, 'EdgeColor', 'none');
+grid on;  view(-35, 30);
+xlim([cafCh.CAFtau(1) cafCh.CAFtau(end)]);  ylim([tSec(1) tSec(end)]);
+xlabel('Code delay offset (chips)');  ylabel('Time (s)');  zlabel('Power');
+title('Code slices (Doppler offset = 0)');
+
+% Doppler slices (code offset = 0)
+nexttile;
+surf(cafCh.CAFfreq, tSec, dopSurf, 'EdgeColor', 'none');
+grid on;  view(-35, 30);
+xlim([cafCh.CAFfreq(1) cafCh.CAFfreq(end)]);  ylim([tSec(1) tSec(end)]);
 xlabel('Doppler offset (Hz)');  ylabel('Time (s)');  zlabel('Power');
 title('Doppler slices (code offset = 0)');
 end
