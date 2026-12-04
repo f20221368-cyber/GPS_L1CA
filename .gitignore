@@ -7,3 +7,4 @@ slprj/
 codegen/
 *.log
 cafResults*.mat
+__pycache__/

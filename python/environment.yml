@@ -1,0 +1,19 @@
+# Python environment for the SNN spoofing detector.
+# Create it once (Anaconda Prompt, in this folder):
+#     conda env create -f environment.yml
+# Then, every time before running the code:
+#     conda activate snn-spoof-detection
+name: snn-spoof-detection
+channels:
+  - conda-forge
+dependencies:
+  - python=3.11
+  - numpy
+  - scipy
+  - h5py           # reads MATLAB v7.3 .mat files
+  - matplotlib
+  - scikit-learn   # metrics (AUC, ...)
+  - pip
+  - pip:
+      - torch        # on Windows the default PyPI build is CPU-only
+      - spikingjelly # LIF neurons and surrogate gradients for the SNN

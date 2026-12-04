@@ -1,0 +1,7 @@
+{
+  "P": 221.6206965495548,
+  "percentile": 99.5,
+  "margin_db": 2.0,
+  "calib_seconds": 30.0,
+  "min_abs_tau": 2.0
+}
