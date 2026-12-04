@@ -142,6 +142,10 @@ if settings.CAF.enable
     save(settings.CAF.saveFile, 'cafResults', 'settings', '-v7.3');
     fprintf('   CAFs saved to %s (%d channel(s))\n', ...
             settings.CAF.saveFile, nnz(hasCAF));
+    % SNN spoofing detector on the CAFs just saved (python/detect.py)
+    if isfield(settings, 'SNN') && settings.SNN.enable
+        spoof = runSpoofDetection(settings.CAF.saveFile, settings); %#ok<NASGU>
+    end
 end
 disp(['   Tracking is over (elapsed time ', ...
                                     datestr(now - startTime, 13), ')'])                      
