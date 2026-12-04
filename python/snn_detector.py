@@ -1,42 +1,54 @@
 """
-snn_detector.py - Stage 1 of the spoofing detector: a spiking autoencoder
-following the CAF branch of Wang et al.'s detection network (IEEE/CAA JAS, 2026).
+snn_detector.py - Stage 1 of the spoofing detector: the CAF generator G1 of
+Wang et al.'s detection network (IEEE/CAA JAS, 2026, Fig. 4), i.e. its
+encoder G_E and decoder G_D, as a spiking autoencoder.
 
 It reconstructs the current CAF. Trained on clean CAFs only (train.py, next),
-a large reconstruction error means "not normal".
+a large reconstruction error means "not normal". The second encoder E (latent
+loss, stage 2) and the discriminator (stage 3) are added later.
 
     CAF (B, 1, 61, 61), normalised to [0, 1]
       | repeat T times
-    SCM     1x1 Conv-BN-MLIF                  (T, B,  16, 61, 61)  spikes
-    enc 1   Conv-BN-Maxpool-MLIF              (T, B,  32, 30, 30)  spikes
-    enc 2   Conv-BN-Maxpool-MLIF              (T, B,  64, 15, 15)  spikes
-    enc 3   Conv-BN-Maxpool-MLIF   = latent   (T, B, 128,  7,  7)  spikes
-    dec 1   Upsample-Conv-BN(-Maxpool)-MLIF   (T, B,  64, 15, 15)  (C)  SRC(enc 2)
-    dec 2   Upsample-Conv-BN(-Maxpool)-MLIF   (T, B,  32, 30, 30)  (C)  SRC(enc 1)
-    dec 3   Upsample-Conv-BN(-Maxpool)-MLIF   (T, B,  16, 61, 61)  (C)  SRC(SCM)
-    output  Conv-BN-LIF with no threshold     (T, B,   1, 61, 61)  real values
+  G_E
+    SCM    1x1 Conv-BN-MLIF                  (T, B, 16, 61, 61)  spikes
+    enc 1  Conv-BN-Maxpool-MLIF              (T, B, 32, 30, 30)  spikes ---+
+    enc 2  Conv-BN-Maxpool-MLIF   = latent z (T, B, 64, 15, 15)  spikes    |
+  G_D                                                                      |
+    SRC on the bottleneck: z OR Att(z)       (T, B, 64, 15, 15)            |
+    dec 1  Upsample-Conv-BN(-Maxpool)-MLIF   (T, B, 32, 30, 30)            |
+           (C) skip: SRC(enc 1 output)  <----------------------------------+
+    dec 2  Upsample-Conv-BN(-Maxpool)-LIF-IFT (T, B, 1, 61, 61)  real values
 
-    (C) = how a skip joins the decoder (--skip-join):
-          'cat' (default) stack along channels, so the next block gets 2x channels
+    (C) = how the skip joins the decoder (--skip-join):
+          'cat' (default) stack along channels, so dec 2 gets 2 x 32 channels
           'or'            logical OR, channel count unchanged
-          Both keep the signal binary (0/1).
 
-Taken from the paper: the block order, SCM (eq. 10), SRC (eqs. 11-13), the
-non-firing output neuron (eq. 9), nearest-neighbour upsampling, the per-timestep
-loss (SMSE, eq. 14), T = 10 and leak constant 2. Fig. 4 draws the skip joining
-the decoder with a circled C, a different symbol from the OR (circled +) of
-Fig. 5(c), i.e. channel concatenation as in U-Net -> default 'cat'.
+Taken from the paper:
+  * eqs. / text: SCM (eq. 10), encoder Conv-BN-Maxpool-MLIF, decoder
+    Upsampling-Conv-BN-Maxpool-MLIF with nearest-neighbour upsampling,
+    SRC (eqs. 11-13), the non-firing output neuron LIF-IFT (eq. 9),
+    per-timestep loss SMSE (eq. 14), T = 10, leak constant 2
+  * Fig. 4: 2 encoder blocks and 2 decoder blocks; one self-attention skip
+    from the first encoder block to the (C) after the first decoder block;
+    a self-attention connection at the bottleneck into the decoder input
+    (read here as the SRC applied to z, eq. 13: z OR Att(z)); the second
+    decoder block ends directly in the LIF-IFT neuron; (C) = concatenation
+    (a different symbol from the OR of Fig. 5(c); Skip-GANomaly, ref. 38,
+    also concatenates)
 
 NOT given in the paper, so chosen here (change them if you want to experiment):
-  * channel numbers 16/32/64/128, 3 encoder blocks, 3x3 convolutions
-  * which levels have a skip (--skips, default all 3; Fig. 4 draws one)
-  * decoder max-pool: 'none', or 'stride1' (3x3, stride 1, size unchanged)
-  * the output block has its own 3x3 Conv-BN and is never max-pooled
+  * channel numbers 16/32/64 (--base 16, doubled per encoder block), 3x3
+    convolutions in encoder and decoder, 1x1 inside the SRC (as in SAGAN,
+    ref. 39)
+  * decoder max-pool: 'none', or 'stride1' (3x3, stride 1, size unchanged),
+    because a 2x2 max-pool would undo the upsampling
+  * --no-skip / --no-bottleneck-src switch the two SRC connections off
 
 Try it (in the python folder, environment snn-spoof-detection):
     python snn_detector.py
     python snn_detector.py --maxpool stride1
     python snn_detector.py --skip-join or
+    python snn_detector.py --no-skip --no-bottleneck-src
     python snn_detector.py --mat ../cafResults_cleanStatic_PRN23.mat --steps 50
 """
 
@@ -58,7 +70,8 @@ SKIP_JOIN_CHOICES = ("cat", "or")
 # =============================================================================
 def over_time(module, x):
     """Apply an ordinary image layer (Conv, BN, pool) to (T, B, C, H, W):
-    merge T into the batch dimension, apply, split again."""
+    merge T into the batch dimension, apply, split again. The layer has no
+    memory, so this equals applying it to every timestep separately."""
     T, B = x.shape[:2]
     y = module(x.flatten(0, 1))
     return y.unflatten(0, (T, B))
@@ -72,8 +85,17 @@ def mlif(tau):
 
 
 def spike_or(a, b):
-    """Logical OR of two spike tensors (values 0 or 1)."""
+    """Logical OR of two spike tensors (values 0 or 1), with gradients."""
     return a + b - a * b
+
+
+def conv_bn_pool(c_in, c_out, kernel=3, pool=None):
+    """Conv -> BN -> (optional max-pool), the image-layer part of a block."""
+    layers = [nn.Conv2d(c_in, c_out, kernel, padding=kernel // 2, bias=False),
+              nn.BatchNorm2d(c_out)]
+    if pool is not None:
+        layers.append(pool)
+    return nn.Sequential(*layers)
 
 
 class ConvBNLIF(nn.Module):
@@ -81,11 +103,7 @@ class ConvBNLIF(nn.Module):
 
     def __init__(self, c_in, c_out, kernel=3, pool=None, tau=2.0):
         super().__init__()
-        layers = [nn.Conv2d(c_in, c_out, kernel, padding=kernel // 2, bias=False),
-                  nn.BatchNorm2d(c_out)]
-        if pool is not None:
-            layers.append(pool)
-        self.ann = nn.Sequential(*layers)
+        self.ann = conv_bn_pool(c_in, c_out, kernel, pool)
         self.lif = mlif(tau)
 
     def forward(self, x):
@@ -133,72 +151,56 @@ class LIFNoThreshold(nn.Module):
 
 
 # =============================================================================
-# The autoencoder
+# Stage 1 network: generator G1 = encoder G_E + decoder G_D (Fig. 4)
 # =============================================================================
 class SpikingAutoencoder(nn.Module):
-    """Stage 1 network: SCM -> encoder -> decoder, with SRC skips.
+    """SCM -> 2 encoder blocks -> SRC at the bottleneck -> 2 decoder blocks,
+    with one SRC skip from encoder block 1 to after decoder block 1.
 
-    in_channels : number of CAFs in the input (CAFDataset window K, default 1)
-    base        : channels after the SCM; the encoder doubles it 3 times
-    T           : number of timesteps
-    tau         : membrane time constant of all neurons
-    maxpool     : decoder max-pool, 'none' or 'stride1'
-    skips       : number of SRC skips, counted from the bottleneck outwards:
-                  0 = none, 1 = 15x15, 2 = + 30x30, 3 = + 61x61
-    skip_join   : how a skip joins the decoder, 'cat' (channel concatenation,
-                  Fig. 4) or 'or' (logical OR)
+    in_channels    : number of CAFs in the input (CAFDataset window K, default 1)
+    base           : channels after the SCM; each encoder block doubles them
+    T              : number of timesteps
+    tau            : membrane time constant of all neurons
+    maxpool        : decoder max-pool, 'none' or 'stride1'
+    skip           : use the SRC skip from encoder block 1 to after decoder block 1
+    skip_join      : how that skip joins the decoder, 'cat' or 'or'
+    bottleneck_src : apply an SRC to the latent before the decoder
     """
 
-    def __init__(self, in_channels=1, base=16, T=10, tau=2.0,
-                 maxpool="none", skips=3, skip_join="cat"):
+    def __init__(self, in_channels=1, base=16, T=10, tau=2.0, maxpool="none",
+                 skip=True, skip_join="cat", bottleneck_src=True):
         super().__init__()
         if maxpool not in MAXPOOL_CHOICES:
             raise ValueError(f"maxpool must be one of {MAXPOOL_CHOICES}")
-        if skips not in (0, 1, 2, 3):
-            raise ValueError("skips must be 0, 1, 2 or 3")
         if skip_join not in SKIP_JOIN_CHOICES:
             raise ValueError(f"skip_join must be one of {SKIP_JOIN_CHOICES}")
         # Saved with the weights by train.py, so the same network can be rebuilt
         self.config = dict(in_channels=in_channels, base=base, T=T, tau=tau,
-                           maxpool=maxpool, skips=skips, skip_join=skip_join)
+                           maxpool=maxpool, skip=skip, skip_join=skip_join,
+                           bottleneck_src=bottleneck_src)
         self.T = T
-        self.skips = skips
         self.skip_join = skip_join
-        c0, c1, c2, c3 = base, 2 * base, 4 * base, 8 * base
-
-        def joined(c, has_skip):
-            """Channels after a skip joins a decoder output with c channels:
-            concatenation doubles them, OR (or no skip) keeps them."""
-            return 2 * c if (has_skip and skip_join == "cat") else c
-
-        self.scm = ConvBNLIF(in_channels, c0, kernel=1, tau=tau)
-
-        def down():
-            return nn.MaxPool2d(2)             # halves height and width
-
-        self.enc1 = ConvBNLIF(c0, c1, pool=down(), tau=tau)
-        self.enc2 = ConvBNLIF(c1, c2, pool=down(), tau=tau)
-        self.enc3 = ConvBNLIF(c2, c3, pool=down(), tau=tau)
+        c0, c1, c2 = base, 2 * base, 4 * base
 
         def dec_pool():
             if maxpool == "stride1":
                 return nn.MaxPool2d(3, stride=1, padding=1)
             return None
 
-        # The input of each decoder block (and of the head) is the previous
-        # decoder output after its skip has joined it.
-        self.dec1 = ConvBNLIF(c3, c2, pool=dec_pool(), tau=tau)
-        self.dec2 = ConvBNLIF(joined(c2, skips >= 1), c1, pool=dec_pool(), tau=tau)
-        self.dec3 = ConvBNLIF(joined(c1, skips >= 2), c0, pool=dec_pool(), tau=tau)
+        # ---- G_E ------------------------------------------------------------
+        self.scm = ConvBNLIF(in_channels, c0, kernel=1, tau=tau)          # 61x61
+        self.enc1 = ConvBNLIF(c0, c1, pool=nn.MaxPool2d(2), tau=tau)      # 30x30
+        self.enc2 = ConvBNLIF(c1, c2, pool=nn.MaxPool2d(2), tau=tau)      # 15x15
 
-        # One SRC per skip actually used (None = no skip at that level)
-        self.src2 = SRC(c2, tau) if skips >= 1 else None    # 15 x 15
-        self.src1 = SRC(c1, tau) if skips >= 2 else None    # 30 x 30
-        self.src0 = SRC(c0, tau) if skips >= 3 else None    # 61 x 61
+        # ---- SRC connections (None = switched off) -------------------------
+        self.src_bottleneck = SRC(c2, tau) if bottleneck_src else None    # 15x15
+        self.src_skip = SRC(c1, tau) if skip else None                    # 30x30
 
-        self.head = nn.Sequential(nn.Conv2d(joined(c0, skips >= 3), 1, 3,
-                                            padding=1, bias=False),
-                                  nn.BatchNorm2d(1))
+        # ---- G_D ------------------------------------------------------------
+        self.dec1 = ConvBNLIF(c2, c1, pool=dec_pool(), tau=tau)           # 30x30
+        c_dec2 = 2 * c1 if (skip and skip_join == "cat") else c1
+        # The last block has no MLIF: its neuron is the LIF-IFT readout.
+        self.dec2 = conv_bn_pool(c_dec2, 1, pool=dec_pool())             # 61x61
         self.readout = LIFNoThreshold(tau)
 
     @staticmethod
@@ -209,7 +211,7 @@ class SpikingAutoencoder(nn.Module):
         return over_time(lambda z: F.interpolate(z, size=size, mode="nearest"), x)
 
     def _join(self, d, skip):
-        """Join a skip (SRC output) to the decoder spikes d, both (T, B, C, H, W)."""
+        """Join the skip (SRC output) to the decoder spikes d, both (T, B, C, H, W)."""
         if self.skip_join == "cat":
             return torch.cat([d, skip], dim=2)     # dim 2 = channels
         return spike_or(d, skip)
@@ -220,27 +222,22 @@ class SpikingAutoencoder(nn.Module):
         Returns a dict:
           recon_seq : (T, B, 1, H, W)  output at every timestep (used by the loss)
           recon     : (B, H, W)        output at the last timestep (to look at)
-          latent    : (T, B, 8*base, H/8, W/8)  bottleneck spikes
+          latent    : (T, B, 4*base, H/4, W/4)  latent z, bottleneck spikes
         """
         functional.reset_net(self)             # every batch starts from v = 0
 
         x = x.unsqueeze(0).expand(self.T, -1, -1, -1, -1)   # same CAF T times
-        s0 = self.scm(x)
-        s1 = self.enc1(s0)
-        s2 = self.enc2(s1)
-        z = self.enc3(s2)
+        s0 = self.scm(x)                       # (T, B, c0, 61, 61)
+        s1 = self.enc1(s0)                     # (T, B, c1, 30, 30)
+        z = self.enc2(s1)                      # (T, B, c2, 15, 15)
 
-        d = self.dec1(self._upsample(z, like=s2))
-        if self.src2 is not None:
-            d = self._join(d, self.src2(s2))
-        d = self.dec2(self._upsample(d, like=s1))
-        if self.src1 is not None:
-            d = self._join(d, self.src1(s1))
-        d = self.dec3(self._upsample(d, like=s0))
-        if self.src0 is not None:
-            d = self._join(d, self.src0(s0))
+        d = self.src_bottleneck(z) if self.src_bottleneck is not None else z
+        d = self.dec1(self._upsample(d, like=s1))
+        if self.src_skip is not None:
+            d = self._join(d, self.src_skip(s1))
+        d = over_time(self.dec2, self._upsample(d, like=s0))
 
-        recon_seq = self.readout(over_time(self.head, d))
+        recon_seq = self.readout(d)
         return {"recon_seq": recon_seq, "recon": recon_seq[-1, :, 0], "latent": z}
 
 
@@ -303,10 +300,14 @@ def load_real_batch(mat_path, norm_path, batch):
 
 def main(argv=None):
     p = argparse.ArgumentParser(description="Self-test of the stage 1 spiking autoencoder")
-    p.add_argument("--maxpool", choices=MAXPOOL_CHOICES, default="none")
-    p.add_argument("--skips", type=int, choices=[0, 1, 2, 3], default=3)
+    p.add_argument("--maxpool", choices=MAXPOOL_CHOICES, default="none",
+                   help="decoder max-pool")
     p.add_argument("--skip-join", choices=SKIP_JOIN_CHOICES, default="cat",
-                   help="how a skip joins the decoder: concatenate or logical OR")
+                   help="how the skip joins the decoder: concatenate or logical OR")
+    p.add_argument("--no-skip", action="store_true",
+                   help="remove the SRC skip from encoder block 1 to decoder block 1")
+    p.add_argument("--no-bottleneck-src", action="store_true",
+                   help="remove the SRC at the bottleneck")
     p.add_argument("--base", type=int, default=16, help="channels after the SCM")
     p.add_argument("--T", type=int, default=10, help="timesteps")
     p.add_argument("--batch", type=int, default=8)
@@ -318,9 +319,9 @@ def main(argv=None):
     args = p.parse_args(argv)
 
     torch.manual_seed(0)
-    model = SpikingAutoencoder(base=args.base, T=args.T,
-                               maxpool=args.maxpool, skips=args.skips,
-                               skip_join=args.skip_join)
+    model = SpikingAutoencoder(base=args.base, T=args.T, maxpool=args.maxpool,
+                               skip=not args.no_skip, skip_join=args.skip_join,
+                               bottleneck_src=not args.no_bottleneck_src)
     if args.mat:
         x = load_real_batch(args.mat, args.norm, args.batch)
     else:
@@ -348,7 +349,7 @@ def main(argv=None):
 
     print("Firing rate of each spiking layer (0 = silent, 1 = always firing):")
     for name, r in firing_rates(model, x).items():
-        print(f"  {name:<14} {r:.3f}")
+        print(f"  {name:<22} {r:.3f}")
 
     if args.steps > 0:
         # Error of the best constant image: what "learned nothing useful" gives
