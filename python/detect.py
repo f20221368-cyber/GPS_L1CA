@@ -13,6 +13,9 @@ is Wang's spoofing score of that stage:
   stage 1: S_con, the reconstruction error (eq. 16, 'mean' score)
   stage 2: S = lam * S_con + (1 - lam) * S_lat (eq. 15, 'combined' score of
            evaluate2.py / train2.py, lam = 0.9)
+  --stage2-score (stage-2 runs only) picks the score instead:
+           combined (default, Wang eq. 15) | mean (reconstruction error S_con
+           of the stage-2 model only) | lat (latent error S_lat only)
 
 For every channel (satellite) in the file:
   1. Start-up (first 30 s, assumed clean, as for training): calibrate the gain
@@ -28,11 +31,15 @@ For every channel (satellite) in the file:
                          spoofing score (eq. 15); the latent term S_lat
                          (eq. 17) needs the stage-2 encoder E.
      --score ssim        NOT Wang (analysis/comparison only): 1 - SSIM between
-                         the CAF and its reconstruction; threshold = 99% KDE of
-                         this run's start-up, CUSUM mean/std from the start-up.
-                         The squared error grows with signal strength (clean
-                         static scores correlate r = 0.77-0.82 with the
-                         centre-cell power), SSIM compares the shape only.
+                         the CAF and its reconstruction. The squared error grows
+                         with signal strength (clean static scores correlate
+                         r = 0.77-0.82 with the centre-cell power), SSIM
+                         compares the shape only. Baselines as below:
+                         file     = threshold 99% KDE of this run's start-up,
+                                    CUSUM mean/std from the start-up
+                         training = threshold 99% KDE of the clean validation
+                                    1 - SSIM, CUSUM mean/std from them; needs
+                                    <run>/val_ssim.npz (python add_val_ssim.py --run <run>)
      With --score mse:
      --baseline file     (default) threshold and CUSUM statistics adapted to
                          this run: training threshold x (median score of this
@@ -84,6 +91,8 @@ def parse_args(argv=None):
     p.add_argument("--out", help="output .mat file (default <caf file>_spoof.mat)")
     p.add_argument("--score", choices=("mse", "ssim"), default="mse",
                    help="spoofing score: squared error (default, Wang eq. 16) or 1 - SSIM (comparison only)")
+    p.add_argument("--stage2-score", choices=("combined", "mean", "lat"), default="combined",
+                   help="stage-2 runs only: combined (Wang eq. 15), mean (reconstruction only) or lat")
     p.add_argument("--baseline", choices=("file", "training"), default="file",
                    help="mse score only: normal score level from this run's first 30 s, or from training")
     p.add_argument("--every", type=int, default=10, help="score every n-th CAF (10 = 10 Hz)")
@@ -104,18 +113,29 @@ def main(argv=None):
     caf_path = Path(args.caf)
     out_path = Path(args.out) if args.out else caf_path.with_name(caf_path.stem + "_spoof.mat")
 
-    if args.score == "ssim" and args.baseline == "training":
-        raise SystemExit("--score ssim learns its normal level from the run's start-up; "
-                         "use --baseline file (or --score mse)")
     model, norm, ck, val, score_fn, key = load_any_run(args.run, device)
+    if args.score == "ssim" and args.baseline == "training":
+        if "ssim" not in val:
+            raise SystemExit("--score ssim with --baseline training needs the SSIM of the clean "
+                             f"validation CAFs: run\n  python add_val_ssim.py --run {args.run}\n"
+                             "first (or use --baseline file).")
+        val_ssim = val["ssim"]                                   # 1 - SSIM, clean validation CAFs
+        thr_ssim = float(kde_threshold(val_ssim, ck.get("threshold_q", 0.99)))
     stage = ck.get("stage", 1)
+    if stage == 2:
+        key = args.stage2_score
     thr_train = float(ck["thresholds"][key])
     val_mean = val[key]
     print(f"SNN spoofing detector: model {args.run} (stage {stage}, best epoch {ck['epoch']}), "
           f"score '{args.score}', baseline '{args.baseline}'")
     if args.score == "mse":
-        print("  decision score: " + ("S_con, reconstruction error (Wang eq. 16)" if stage == 1 else
-              f"S = {ck['score_lambda']:g} S_con + {1 - ck['score_lambda']:g} S_lat (Wang eq. 15)"))
+        if stage == 1 or key == "mean":
+            desc = "S_con, reconstruction error (Wang eq. 16)"
+        elif key == "lat":
+            desc = "S_lat, latent error only (Wang eq. 17)"
+        else:
+            desc = f"S = {ck['score_lambda']:g} S_con + {1 - ck['score_lambda']:g} S_lat (Wang eq. 15)"
+        print(f"  decision score: {desc}" + (f"  [stage-2 score '{key}']" if stage == 2 else ""))
 
     m = re.search(r"(ds\d+)", caf_path.name)
     scenario = SCENARIOS.get(m.group(1)) if m else None
@@ -144,8 +164,12 @@ def main(argv=None):
         # Normal score level: this run's start-up, or training's clean validation data
         if args.score == "ssim":
             s = 1.0 - ssim
-            thr = float(kde_threshold(s[start], 0.99))
-            mu, sd = float(s[start].mean()), float(s[start].std())
+            if args.baseline == "file":
+                thr = float(kde_threshold(s[start], 0.99))
+                mu, sd = float(s[start].mean()), float(s[start].std())
+            else:
+                thr = thr_ssim
+                mu, sd = float(val_ssim.mean()), float(val_ssim.std())
         elif args.baseline == "file":
             s = scores[key]
             thr = thr_train * float(np.median(s[start]) / np.median(val_mean))
@@ -198,6 +222,7 @@ def main(argv=None):
         cell[k] = r
     any_alarm = any(not np.isnan(r["alarm_time"]) for r in results)
     scipy.io.savemat(out_path, {"channels": cell, "run": str(args.run), "stage": int(stage),
+                                "score_key": key,
                                 "score_type": args.score,
                                 "baseline": args.baseline, "any_alarm": int(any_alarm),
                                 "caf_file": str(caf_path)})

@@ -129,7 +129,12 @@ startTime = now;
 disp (['   Tracking started at ', datestr(startTime)]);
 
 % Process all channels for given data block
-[trkResults, ~] = tracking_o(fid, channel, settings);
+if isfield(settings, 'parallelTracking') && settings.parallelTracking
+    % Channels on parallel workers (Parallel Computing Toolbox), same results
+    [trkResults, ~] = tracking_par(fid, channel, settings);
+else
+    [trkResults, ~] = tracking_o(fid, channel, settings);
+end
 % Close the data file
 fclose(fid);
 

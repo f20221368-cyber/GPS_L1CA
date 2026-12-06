@@ -16,7 +16,8 @@ This file only swaps in the two stage-specific parts:
                   exactly as train2.py computed them for its thresholds.
 
 Default decision score: combined (Wang's spoofing score). Any other score can
-be chosen with --score (mean / last / smse / lat / lat_rate / combined), so
+be chosen with --score (mean / last / smse / lat / lat_rate / combined, or ssim =
+1 - SSIM after add_val_ssim.py), so
 stage 1 and stage 2 can be compared score by score.
 
 Outputs: <run>/eval_<score>_<thresholds>/, the same files as evaluate.py
@@ -60,6 +61,7 @@ def load_run2(run_dir, device):
     if not np.isclose(norm.P, ck["P"]):
         raise ValueError("normalizer.json and best.pt have different P")
     val = dict(np.load(run_dir / "val_scores.npz"))
+    evaluate.add_val_ssim_scores(val, run_dir)            # 1 - SSIM, if add_val_ssim.py was run
     model.score_info = {k: ck[k] for k in ("score_scale", "score_lambda", "score_lat_key")}
     return model, norm, ck, val
 

@@ -40,6 +40,9 @@ For every spoofed file:
      reconstruction quality (1 = identical). Reported only, not used for
      decisions. Unlike the squared-error score, SSIM hardly depends on the
      CAF's amplitude, so it shows whether the SHAPE is reconstructed.
+     --score ssim decides on 1 - SSIM instead (our variant, not Wang's
+     decision score), with the training baseline from <run>/val_ssim.npz:
+     run add_val_ssim.py --run <run> once first.
   8. Plots: score, SSIM and CUSUM vs time with threshold and attack start, and
      the measured vs reconstructed CAF at a few times (before and during attack).
 
@@ -96,7 +99,8 @@ def parse_args(argv=None):
     p.add_argument("--files", nargs="+",
                    help="spoofed cafResults .mat files (default: all cafResults_ds*_PRN*.mat in GPS_L1CA)")
     p.add_argument("--out", help="output folder (default <run>/eval_<score>_<thresholds>)")
-    p.add_argument("--score", choices=SCORE_TYPES, default="mean", help="score used for decisions")
+    p.add_argument("--score", choices=SCORE_TYPES + ("ssim",), default="mean",
+                   help="score used for decisions (ssim = 1 - SSIM, needs add_val_ssim.py first)")
     p.add_argument("--thresholds", choices=("shared", "per-type"), default="shared",
                    help="one threshold for all files, or one per receiver type")
     p.add_argument("--threshold-q", type=float, default=None,
@@ -138,7 +142,20 @@ def load_run(run_dir, device):
     if not np.isclose(norm.P, ck["P"]):
         raise ValueError("normalizer.json and best.pt have different P")
     val = dict(np.load(run_dir / "val_scores.npz"))
+    add_val_ssim_scores(val, run_dir)
     return model, norm, ck, val
+
+
+def add_val_ssim_scores(val, run_dir):
+    """Add val['ssim'] = 1 - SSIM of the clean validation CAFs, if add_val_ssim.py
+    has written <run>/val_ssim.npz (needed for --score ssim with a training baseline)."""
+    f = Path(run_dir) / "val_ssim.npz"
+    if f.is_file():
+        ssim = np.load(f)["ssim"]
+        if len(ssim) != len(next(iter(val.values()))):
+            raise ValueError(f"{f} does not match val_scores.npz (different number of CAFs)")
+        val["ssim"] = 1.0 - ssim
+    return val
 
 
 def split_val_by_type(val, recordings):
@@ -373,7 +390,10 @@ def main(argv=None):
     else:
         device = torch.device(args.device)
 
-    files = args.files or sorted(str(f) for f in ROOT.glob("cafResults_ds*_PRN*.mat"))
+    # Default: only the original files cafResults_ds<N>_PRN<N>.mat (not the receiver's
+    # *_demo.mat CAFs or detect.py's *_spoof.mat results)
+    files = args.files or sorted(str(f) for f in ROOT.glob("cafResults_ds*_PRN*.mat")
+                                 if re.fullmatch(r"cafResults_ds\d+_PRN\d+\.mat", f.name))
     if not files:
         raise FileNotFoundError(f"no cafResults_ds*_PRN*.mat files found in {ROOT}")
     overrides = {}
@@ -382,6 +402,9 @@ def main(argv=None):
         overrides[key.strip()] = float(val)
 
     model, norm, ck, val = load_run(args.run, device)
+    if args.score == "ssim" and "ssim" not in val:
+        raise SystemExit(f"--score ssim needs the SSIM of the clean validation CAFs: run\n"
+                         f"  python add_val_ssim.py --run {args.run}\nfirst.")
     q = args.threshold_q if args.threshold_q is not None else ck.get("threshold_q", 0.99)
     out = Path(args.out) if args.out else Path(args.run) / f"eval_{args.score}_{args.thresholds}"
     out.mkdir(parents=True, exist_ok=True)
@@ -438,6 +461,8 @@ def main(argv=None):
 
         idx = np.arange(0, len(ch), args.every)
         scores, ssim = score_cafs(model, cafs, idx, device, args.batch)
+        if args.score == "ssim":
+            scores["ssim"] = 1.0 - ssim
         t = ch.file_time_s[idx]
         labels = attack_labels(t, start)
         s = scores[args.score]
@@ -483,7 +508,8 @@ def main(argv=None):
             print(f"  CUSUM: alarm at {alarm_t:.1f} s ({side} sum), {when}")
 
         np.savez(out / f"{name}.npz", t=t, labels=labels, centre_power=centre[idx], ssim=ssim,
-                 attack_start=start, estimated_onset=np.nan if est is None else est, **scores)
+                 attack_start=start, estimated_onset=np.nan if est is None else est,
+                 **{k: v for k, v in scores.items() if k != "ssim"})
         if not args.no_plots:
             plot_scores(out / f"{name}_scores.png", name, t, s, r["thr"], start, est,
                         up, lo if args.cusum_sides == "two" else None,

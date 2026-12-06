@@ -14,6 +14,9 @@ function spoof = runSpoofDetection(cafFile, settings)
 %
 %   settings.SNN.score: 'mse' (default, reconstruction error, Wang et al. eq. 16)
 %                       or 'ssim' (1 - SSIM, our comparison only, not Wang)
+%   settings.SNN.stage2Score (only when runDir is a stage-2 model):
+%                       'combined' (default, Wang eq. 15), 'mean' (reconstruction
+%                       error of the stage-2 model only) or 'lat' (latent only)
 %
 %   spoof.channels{k} : PRN, t [s], score, ssim, mse, threshold, flagged (0/1), cusum,
 %                       alarm (0/1, stays on once raised), alarm_time [s]
@@ -57,10 +60,17 @@ if isfield(settings.SNN, 'score')
     scoreType = settings.SNN.score;
 end
 
+% Score of a stage-2 model: 'combined' (Wang eq. 15), 'mean' or 'lat'
+stage2Score = 'combined';
+if isfield(settings.SNN, 'stage2Score')
+    stage2Score = settings.SNN.stage2Score;
+end
+
 % The command starts with "cd" (not a quote), so cmd.exe keeps all quotes.
-cmd = sprintf('cd /d "%s" && "%s" "%s" --run "%s" --caf "%s" --out "%s" --score %s --baseline %s', ...
+cmd = sprintf(['cd /d "%s" && "%s" "%s" --run "%s" --caf "%s" --out "%s" --score %s ' ...
+               '--baseline %s --stage2-score %s'], ...
               fullfile(rootDir, 'python'), python, script, runDir, cafPath, outFile, ...
-              scoreType, settings.SNN.baseline);
+              scoreType, settings.SNN.baseline, stage2Score);
 disp('   Running the SNN spoofing detector (a few minutes on the CPU)...');
 status = system(cmd, '-echo');
 if status ~= 0
