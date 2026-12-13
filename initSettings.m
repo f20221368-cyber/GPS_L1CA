@@ -41,10 +41,10 @@ function settings = initSettings()
 %% Processing settings ====================================================
 % Number of milliseconds to be processed used 36000 + any transients (see
 % below - in Nav parameters) to ensure nav subframes are provided
-settings.msToProcess        = 3000;        %[ms]
+settings.msToProcess        = 440000;        %[ms]
 
 % Number of channels to be used for signal processing
-settings.numberOfChannels   = 4;
+settings.numberOfChannels   = 8;
 
 % Move the starting point of processing. Can be used to start the signal
 % processing at any point in the data record (e.g. for long records). fseek
@@ -55,7 +55,7 @@ settings.skipNumberOfBytes     = 2e6;
 %% Raw signal file name and other parameter ===============================
 % This is a "default" name of the data file (signal record) to be used in
 % the post-processing mode
-settings.fileName       = "D:\Spoodifn texbat files\cleanStatic.bin";
+settings.fileName       = "D:\Spoodifn texbat files\cleanDynamic.bin";
 % settings.fileName           = 'C:\Users\Arya\Downloads\bt_driver\capture_17_04_24_1.dat';
 % Data type used to store one sample
 settings.dataType           = 'int16';
@@ -114,7 +114,7 @@ settings.intTime                 = 0.001;      %[s]
 %% Navigation solution settings ===========================================
 
 % Period for calculating pseudoranges and position
-settings.navSolPeriod       = 500;          %[ms]
+settings.navSolPeriod       = 100;          %[ms]
 
 % Elevation mask to exclude signals from satellites at low elevation
 settings.elevationMask      = 10;           %[degrees 0 - 90]
@@ -130,9 +130,9 @@ settings.truePosition.U     = nan;
 
 %% Plot settings ==========================================================
 % Enable/disable plotting of the tracking results for each channel
-settings.plotTracking       = 1;            % 0 - Off; 1 - On
-settings.plotAcquisition = 1;
-settings.plotNavigation = 1;
+settings.plotTracking       = 0;            % 0 - Off; 1 - On
+settings.plotAcquisition = 0;
+settings.plotNavigation = 0;
 %% Constants ==============================================================
 settings.c                  = 299792458;    % The speed of light, [m/s]
 settings.startOffset        = 68.802;       %[ms] Initial sign. travel time
@@ -147,7 +147,7 @@ settings.CNo.VSMinterval = 40;
 % CAF = correlation power on a code-delay x Doppler grid centred on the
 % tracking point. Input for the SNN spoofing detector (SpoofSpike).
 settings.CAF.enable      = 1;       % 0 - Off; 1 - compute CAFs during tracking
-settings.CAF.PRNList     = 23;      % PRNs to compute CAFs for ([] = all tracked)
+settings.CAF.PRNList     = 15;      % PRNs to compute CAFs for ([] = all tracked)
 settings.CAF.codeSpan    = 3;       % [chips] grid covers +-codeSpan
 settings.CAF.codeStep    = 0.1;     % [chips]
 settings.CAF.dopplerSpan = 3000;    % [Hz]    grid covers +-dopplerSpan
@@ -159,5 +159,32 @@ settings.CAF.decimation  = 5;       % 1 - Off (full rate); D - sum every D sampl
 settings.CAF.useSingle   = 1;       % 0 - double precision; 1 - single precision
                                     % for the CAF arrays (faster, less memory;
                                     % tracking and navigation stay in double)
-settings.CAF.saveFile    = 'cafResults_dec5_single.mat';
+settings.CAF.saveFile    = 'cafResults_cleanDynamic_PRN15_det.mat';
+
+%% SNN spoofing detector (python/detect.py) ==============================
+% After tracking, the trained SNN checks the saved CAFs for spoofing
+% (include/runSpoofDetection.m). Needs settings.CAF.enable = 1.
+settings.SNN.enable   = 0;      % 0 - Off; 1 - run the detector after tracking
+settings.SNN.envDir   = 'C:\Users\tejma\anaconda3\envs\snn-spoof-detection';
+settings.SNN.runDir   = fullfile('python', 'runs', 'stage1_results_none_maxpool', 'run');
+settings.SNN.baseline = 'training'; % 'file' - normal score level from the first 30 s
+                                % of this run; 'training' - from training data
+settings.SNN.score    = 'ssim';  % 'mse' - reconstruction error (Wang et al. eq. 16);
+                                % 'ssim' - 1 - SSIM, our comparison only (not Wang)
+settings.SNN.stage2Score = 'mean'; % only for a stage-2 model in runDir: 'combined' -
+                                   % Wang eq. 15; 'mean' - its reconstruction error only;
+                                   % 'lat' - its latent error only
+%% Detection data for the PDM branch (include/saveDetectionData.m) ======
+% Saves tracking + navigation quantities for Wang et al.'s 27 detection
+% features (python/pdm_features.py). v19-v27 need a position fix, so track
+% at least 4 satellites; settings.CAF.PRNList can stay at the target PRN.
+settings.DET.enable   = 1;     % 0 - Off; 1 - save after postNavigation
+settings.DET.saveFile = 'detResults_cleanDynamic.mat';
+% Tip: settings.navSolPeriod = 100 gives 10 fixes/s (Wang used ~10 samples/s)
+
+%% Parallel tracking (include/tracking_par.m) ============================
+settings.parallelTracking = 1;   % 0 - channels one after another (tracking_o.m);
+                                 % 1 - channels in parallel (Parallel Computing Toolbox)
+settings.parallelWorkers  = 0;   % number of workers, 0 - automatic
+                                 % (one per channel, at most the CPU cores)
 settings.IONO.iflag=1;

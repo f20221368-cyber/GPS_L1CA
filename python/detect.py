@@ -72,11 +72,11 @@ from train import kde_threshold
 
 
 def load_any_run(run_dir, device):
-    """Stage-1 (train.py) or stage-2 (train2.py) run.
+    """Stage-1 (train.py), stage-2 (train2.py) or stage-3 (train3.py) run.
     Returns model, normaliser, checkpoint, clean validation scores, the scoring
     function and the key of Wang's score for that stage."""
     stage = torch.load(Path(run_dir) / "best.pt", map_location="cpu", weights_only=False).get("stage", 1)
-    if stage == 2:
+    if stage in (2, 3):              # stage 3 = stage-2 generator trained with a discriminator
         import evaluate2
         model, norm, ck, val = evaluate2.load_run2(run_dir, device)
         return model, norm, ck, val, evaluate2.score_cafs2, "combined"
@@ -92,7 +92,7 @@ def parse_args(argv=None):
     p.add_argument("--score", choices=("mse", "ssim"), default="mse",
                    help="spoofing score: squared error (default, Wang eq. 16) or 1 - SSIM (comparison only)")
     p.add_argument("--stage2-score", choices=("combined", "mean", "lat"), default="combined",
-                   help="stage-2 runs only: combined (Wang eq. 15), mean (reconstruction only) or lat")
+                   help="stage-2 and stage-3 runs only: combined (Wang eq. 15), mean (reconstruction only) or lat")
     p.add_argument("--baseline", choices=("file", "training"), default="file",
                    help="mse score only: normal score level from this run's first 30 s, or from training")
     p.add_argument("--every", type=int, default=10, help="score every n-th CAF (10 = 10 Hz)")
@@ -122,7 +122,7 @@ def main(argv=None):
         val_ssim = val["ssim"]                                   # 1 - SSIM, clean validation CAFs
         thr_ssim = float(kde_threshold(val_ssim, ck.get("threshold_q", 0.99)))
     stage = ck.get("stage", 1)
-    if stage == 2:
+    if stage in (2, 3):
         key = args.stage2_score
     thr_train = float(ck["thresholds"][key])
     val_mean = val[key]
@@ -135,7 +135,7 @@ def main(argv=None):
             desc = "S_lat, latent error only (Wang eq. 17)"
         else:
             desc = f"S = {ck['score_lambda']:g} S_con + {1 - ck['score_lambda']:g} S_lat (Wang eq. 15)"
-        print(f"  decision score: {desc}" + (f"  [stage-2 score '{key}']" if stage == 2 else ""))
+        print(f"  decision score: {desc}" + (f"  [stage-2 score '{key}']" if stage in (2, 3) else ""))
 
     m = re.search(r"(ds\d+)", caf_path.name)
     scenario = SCENARIOS.get(m.group(1)) if m else None

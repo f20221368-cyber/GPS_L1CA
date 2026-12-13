@@ -1,6 +1,6 @@
 """
-evaluate2.py - test a trained STAGE-2 detector (train2.py) on the TEXBAT
-spoofing recordings ds2-ds8.
+evaluate2.py - test a trained STAGE-2 detector (train2.py) or STAGE-3 detector
+(train3.py, same generator and scores) on the TEXBAT spoofing recordings ds2-ds8.
 
 Everything (calibration, labels, KDE threshold, transient detection, CUSUM,
 metrics, SSIM, plots, outputs) is done by evaluate.py, which is NOT changed.
@@ -49,8 +49,10 @@ def load_run2(run_dir, device):
     """Model, normaliser, checkpoint and clean validation scores of a train2.py run."""
     run_dir = Path(run_dir)
     ck = torch.load(run_dir / "best.pt", map_location=device, weights_only=False)
-    if ck.get("stage", 1) != 2:
-        raise ValueError("evaluate2.py is for stage-2 runs (train2.py); use evaluate.py for stage 1.")
+    if ck.get("stage", 1) not in (2, 3):
+        raise ValueError("evaluate2.py is for stage-2 (train2.py) and stage-3 (train3.py) runs; "
+                         "use evaluate.py for stage 1.")
+    # Stage 3: same generator and scores as stage 2 (the discriminator is not part of the score)
     for key in ("score_scale", "score_lambda", "score_lat_key", "thresholds"):
         if key not in ck:
             raise ValueError(f"best.pt has no '{key}': the training did not finish")

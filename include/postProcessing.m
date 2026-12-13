@@ -158,7 +158,11 @@ disp(['   Tracking is over (elapsed time ', ...
 %% Calculate navigation solutions =========================================
 disp('   Calculating navigation solutions...');
 
-[navResults, ~] = postNavigation(trkResults, settings);
+[navResults, eph] = postNavigation(trkResults, settings);
+%% Save the raw data for the PDM detection features (Wang et al. Table IV)
+if isfield(settings, 'DET') && settings.DET.enable
+    saveDetectionData(trkResults, navResults, eph, settings);
+end
 disp('   Processing is complete for this data block');
 disp('Post processing of the signal is over.');
 %% Plot all results ===================================================
